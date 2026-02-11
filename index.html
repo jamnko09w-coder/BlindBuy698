@@ -1,0 +1,1219 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import ReactDOM from 'react-dom/client';
+import { 
+  ShoppingBag, User, History, Home, Search, Package, Bell, Menu, 
+  CreditCard, ChevronRight, CheckCircle, Mic, MicOff, Volume2, 
+  Loader2, X, MapPin, Star, ShoppingCart, Zap 
+} from 'lucide-react';
+import { GoogleGenAI, Modality, Type } from "@google/genai";
+
+// --- TYPES ---
+interface Product {
+  id: string;
+  name: string;
+  price: number;
+  originalPrice?: number;
+  discount?: string;
+  rating: number;
+  reviews: number;
+  store: '7-Eleven' | 'Lotus' | 'Big C' | 'Watsons' | 'HomePro' | 'Central' | 'Shopee' | 'Lazada' | 'Makro';
+  category: 'Food' | 'Drink' | 'Household' | 'Electronics' | 'Health' | 'Beauty' | 'Tools' | 'Home';
+  imageUrl: string;
+  description: string;
+  shippingFree?: boolean;
+}
+
+interface CartItem extends Product {
+  quantity: number;
+}
+
+type ConversationState = 
+  | 'IDLE' 
+  | 'LISTENING' 
+  | 'THINKING' 
+  | 'SPEAKING' 
+  | 'PRODUCT_SELECTION' 
+  | 'DECIDING_ACTION' 
+  | 'ADDRESS_INPUT' 
+  | 'CONFIRMED';
+
+// --- CONSTANTS & MOCK DATA ---
+const CATEGORIES = [
+  { id: 'all', name: 'ทั้งหมด', icon: '🛍️' },
+  { id: '7-Eleven', name: 'เซเว่น', icon: '🏪' },
+  { id: 'Makro', name: 'แม็คโคร', icon: '📦' },
+  { id: 'HomePro', name: 'โฮมโปร', icon: '🛠️' },
+  { id: 'Big C', name: 'บิ๊กซี', icon: '🛒' },
+  { id: 'Lotus', name: 'โลตัส', icon: '🍃' },
+  { id: 'Watsons', name: 'วัตสัน', icon: '🧴' },
+  { id: 'Food', name: 'อาหาร', icon: '🍱' },
+  { id: 'Drink', name: 'เครื่องดื่ม', icon: '🥤' },
+];
+
+const MOCK_PRODUCTS: Product[] = [
+  // 7-Eleven
+  { id: '7-1', name: 'ข้าวผัดกะเพราไก่ ไข่ดาว (7-Eleven)', price: 45, originalPrice: 50, discount: '10%', rating: 4.8, reviews: 12500, store: '7-Eleven', category: 'Food', imageUrl: 'https://images.unsplash.com/photo-1562967914-6cbb241c293c?w=400', description: 'ข้าวกะเพราไก่รสเด็ด พร้อมไข่ดาว', shippingFree: true },
+  { id: '7-2', name: 'แซนวิชอบร้อน แฮมชีส (7-Eleven)', price: 29, originalPrice: 35, discount: '17%', rating: 4.9, reviews: 45000, store: '7-Eleven', category: 'Food', imageUrl: 'https://images.unsplash.com/photo-1528735602780-2552fd46c7af?w=400', description: 'แซนวิชแฮมชีสยอดนิยม', shippingFree: false },
+  // Makro
+  { id: 'mk-1', name: 'ข้าวหอมมะลิ 5 กก. (Makro)', price: 185, originalPrice: 210, discount: '12%', rating: 4.9, reviews: 5400, store: 'Makro', category: 'Food', imageUrl: 'https://images.unsplash.com/photo-1586201375761-83865001e31c?w=400', description: 'ข้าวหอมมะลิคุณภาพดี ราคาขายส่ง', shippingFree: true },
+  { id: 'mk-2', name: 'น้ำดื่มอโรมา 1.5 ลิตร แพ็ค 6 (Makro)', price: 48, originalPrice: 55, discount: '12%', rating: 4.7, reviews: 3000, store: 'Makro', category: 'Drink', imageUrl: 'https://images.unsplash.com/photo-1548919973-5cdf5916ad7a?w=400', description: 'น้ำดื่มราคาประหยัดยกแพ็ค', shippingFree: false },
+  // HomePro
+  { id: 'hp-1', name: 'หลอดไฟ LED 9W Daylight (HomePro)', price: 79, originalPrice: 129, discount: '38%', rating: 4.6, reviews: 560, store: 'HomePro', category: 'Household', imageUrl: 'https://images.unsplash.com/photo-1550985616-10810253b84d?w=400', description: 'หลอดไฟประหยัดพลังงาน', shippingFree: false },
+  { id: 'hp-2', name: 'สว่านไร้สาย Makita (HomePro)', price: 2450, originalPrice: 2900, discount: '15%', rating: 4.9, reviews: 120, store: 'HomePro', category: 'Tools', imageUrl: 'https://images.unsplash.com/photo-1504148455328-c376907d081c?w=400', description: 'สว่านไร้สายคุณภาพสูง', shippingFree: true },
+  // Big C
+  { id: 'bc-1', name: 'กระดาษทิชชู่ Cellox 24 ม้วน (Big C)', price: 245, originalPrice: 299, discount: '18%', rating: 4.7, reviews: 12000, store: 'Big C', category: 'Household', imageUrl: 'https://images.unsplash.com/photo-1584622781564-1d9876a13d00?w=400', description: 'ทิชชู่นุ่มสะอาด', shippingFree: true },
+  { id: 'bc-2', name: 'น้ำมันพืชองุ่น 1 ลิตร (Big C)', price: 45, originalPrice: 50, discount: '10%', rating: 4.8, reviews: 9000, store: 'Big C', category: 'Food', imageUrl: 'https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=400', description: 'น้ำมันถั่วเหลืองคุณภาพ', shippingFree: false },
+  // Lotus
+  { id: 'lt-1', name: 'นมสดโฟร์โมสต์ 225 มล. x12 (Lotus)', price: 135, originalPrice: 155, discount: '13%', rating: 4.9, reviews: 8700, store: 'Lotus', category: 'Drink', imageUrl: 'https://images.unsplash.com/photo-1563636619-e9107daaf1f9?w=400', description: 'นมโคแท้ 100%', shippingFree: true },
+  { id: 'lt-2', name: 'ไข่ไก่เบอร์ 2 แพ็ค 30 (Lotus)', price: 125, originalPrice: 145, discount: '14%', rating: 4.8, reviews: 15000, store: 'Lotus', category: 'Food', imageUrl: 'https://images.unsplash.com/photo-1506976785307-8732e854ad03?w=400', description: 'ไข่สดจากฟาร์ม', shippingFree: true },
+  // Watsons
+  { id: 'w-1', name: 'เจลล้างมือแอนตี้แบค (Watsons)', price: 59, originalPrice: 89, discount: '33%', rating: 4.8, reviews: 1500, store: 'Watsons', category: 'Health', imageUrl: 'https://images.unsplash.com/photo-1584622650111-993a426fbf0a?w=400', description: 'ลดการสะสมของแบคทีเรีย', shippingFree: false },
+  { id: 'w-2', name: 'กันแดด Biore UV (Watsons)', price: 399, originalPrice: 450, discount: '11%', rating: 4.9, reviews: 24000, store: 'Watsons', category: 'Beauty', imageUrl: 'https://images.unsplash.com/photo-1616683693504-3aa76e3e9709?w=400', description: 'กันแดดยอดนิยม', shippingFree: true },
+];
+
+// --- GEMINI SERVICE ---
+const API_KEY = (process as any).env.API_KEY || "";
+
+class GeminiService {
+  private ai: GoogleGenAI;
+  private audioContext: AudioContext | null = null;
+
+  constructor() {
+    this.ai = new GoogleGenAI({ apiKey: API_KEY });
+  }
+
+  private initAudio() {
+    if (!this.audioContext) {
+      this.audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 });
+    }
+    return this.audioContext;
+  }
+
+  async processVoiceCommand(command: string, context: any) {
+    const response = await this.ai.models.generateContent({
+      model: "gemini-3-flash-preview",
+      contents: `User: "${command}". 
+      Context: ${JSON.stringify({ 
+        flow: context.flowState, 
+        products: context.availableProducts, 
+        cart: context.cart 
+      })}.
+      Instructions:
+      1. Define Intent (SEARCH, ADD_TO_CART, START_CHECKOUT, PROVIDE_ADDRESS, CANCEL).
+      2. Generate Thai speech. 
+      3. For SEARCH: If matches found, describe product: name, price, discount, shipping (free/not), total. Ask: "จะใส่ตะกร้าหรือสั่งซื้อเลยคะ?"
+      4. For ADDRESS: If flow is ADDRESS_INPUT, extract address.
+      5. Return strictly JSON.`,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            intent: { type: Type.STRING },
+            thaiSpeech: { type: Type.STRING },
+            targetProductId: { type: Type.STRING },
+            addressProvided: { type: Type.STRING }
+          }
+        },
+        systemInstruction: "คุณคือเอไอผู้ช่วยช้อปปิ้ง BlindBuy สำหรับผู้พิการทางสายตา พูดจาไพเราะ ชัดเจน เน้นข้อมูลราคาและส่วนลด",
+      },
+    });
+
+    try {
+      return JSON.parse(response.text);
+    } catch {
+      return { thaiSpeech: "ขออภัยค่ะ ลองพูดอีกครั้งได้ไหมคะ?", intent: "UNKNOWN" };
+    }
+  }
+
+  async speak(text: string) {
+    try {
+      const response = await this.ai.models.generateContent({
+        model: "gemini-2.5-flash-preview-tts",
+        contents: [{ parts: [{ text }] }],
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } },
+        },
+      });
+      const base64 = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (base64) await this.playPcm(base64);
+    } catch {
+      const u = new SpeechSynthesisUtterance(text); u.lang = 'th-TH'; window.speechSynthesis.speak(u);
+    }
+  }
+
+  private async playPcm(base64: string) {
+    const ctx = this.initAudio();
+    const bytes = new Uint8Array(atob(base64).split('').map(c => c.charCodeAt(0)));
+    const dataInt16 = new Int16Array(bytes.buffer);
+    const buffer = ctx.createBuffer(1, dataInt16.length, 24000);
+    const channelData = buffer.getChannelData(0);
+    for (let i = 0; i < dataInt16.length; i++) channelData[i] = dataInt16[i] / 32768.0;
+    const source = ctx.createBufferSource(); source.buffer = buffer; source.connect(ctx.destination); source.start();
+  }
+}
+
+const gemini = new GeminiService();
+
+// --- COMPONENTS ---
+
+const ProductList: React.FC<{ products: Product[]; onAddToCart: (p: Product) => void }> = ({ products, onAddToCart }) => (
+  <div className="grid grid-cols-2 gap-3 mt-4 pb-32">
+    {products.map(p => (
+      <div key={p.id} className="bg-white rounded-xl overflow-hidden shadow-sm border border-gray-100 flex flex-col hover:shadow-md active:scale-[0.98]">
+        <div className="relative aspect-square bg-gray-50">
+          <img src={p.imageUrl} alt={p.name} className="w-full h-full object-cover" />
+          {p.discount && (
+            <div className="absolute top-2 left-0 bg-[#EE1C25] text-white text-[10px] font-bold px-2 py-0.5 rounded-r-md flex items-center gap-0.5">
+              <Zap size={10} fill="white" /> ลด {p.discount}
+            </div>
+          )}
+          <div className="absolute top-2 right-2 bg-white/90 backdrop-blur-sm rounded-full px-1.5 py-0.5 flex items-center gap-0.5 shadow-sm border border-gray-100">
+             <Star size={10} className="text-[#F37021]" fill="#F37021" />
+             <span className="text-[10px] font-bold text-gray-700">{p.rating}</span>
+          </div>
+        </div>
+        <div className="p-2 flex flex-col flex-1">
+          <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded uppercase border w-fit mb-1 ${p.store === '7-Eleven' ? 'bg-[#008033]/10 border-[#008033] text-[#008033]' : 'bg-gray-100 border-gray-300 text-gray-500'}`}>{p.store}</span>
+          <h3 className="text-xs font-semibold text-gray-800 line-clamp-2 min-h-[2rem]">{p.name}</h3>
+          <div className="mt-auto pt-2">
+            <div className="flex items-center gap-1">
+              <span className="text-lg font-bold text-[#EE1C25]">฿{p.price}</span>
+              {p.originalPrice && <span className="text-[10px] text-gray-400 line-through">฿{p.originalPrice}</span>}
+            </div>
+            <button onClick={() => onAddToCart(p)} className="w-full mt-2 bg-[#008033] text-white py-1.5 rounded-lg flex items-center justify-center gap-1 text-xs font-bold">
+              <ShoppingCart size={14} /> ใส่ตะกร้า
+            </button>
+          </div>
+        </div>
+      </div>
+    ))}
+  </div>
+);
+
+const VoiceAssistant: React.FC<{ onSearch: (ps: Product[]) => void; onAddToCart: (p: Product) => void; onOrder: (addr: string) => void; cart: CartItem[] }> = ({ onSearch, onAddToCart, onOrder, cart }) => {
+  const [state, setState] = useState<ConversationState>('IDLE');
+  const [transcript, setTranscript] = useState('');
+  const [aiResponse, setAiResponse] = useState('');
+  const [flow, setFlow] = useState('START');
+  const [isOpen, setIsOpen] = useState(true);
+
+  useEffect(() => {
+    const welcome = async () => {
+      const m = "สวัสดีค่ะ ยินดีต้อนรับสู่ BlindBuy ต้องการหาสินค้าอะไรมั้ยคะ? บอกชื่อสินค้าที่ต้องการได้เลยค่ะ";
+      setAiResponse(m); await gemini.speak(m);
+    };
+    welcome();
+  }, []);
+
+  const listen = () => {
+    const sr = new (window as any).webkitSpeechRecognition();
+    sr.lang = 'th-TH';
+    sr.onstart = () => setState('LISTENING');
+    sr.onresult = async (e: any) => {
+      const t = e.results[0][0].transcript; setTranscript(t);
+      setState('THINKING');
+      const res = await gemini.processVoiceCommand(t, { 
+        availableProducts: MOCK_PRODUCTS.filter(p => p.name.includes(t) || p.store.includes(t) || p.category.includes(t)).slice(0, 4), 
+        cart, flowState: flow 
+      });
+      setAiResponse(res.thaiSpeech);
+      if (res.intent === 'SEARCH') {
+        onSearch(MOCK_PRODUCTS.filter(p => p.name.includes(t) || p.store.includes(t) || p.category.includes(t)));
+        setFlow('DECIDING_ACTION');
+      } else if (res.intent === 'ADD_TO_CART') {
+        const p = MOCK_PRODUCTS.find(p => p.id === res.targetProductId); if (p) onAddToCart(p);
+        setFlow('START');
+      } else if (res.intent === 'START_CHECKOUT') {
+        setFlow('ADDRESS_INPUT');
+      } else if (res.intent === 'PROVIDE_ADDRESS') {
+        onOrder(res.addressProvided); setFlow('CONFIRMED');
+      }
+      setState('SPEAKING'); await gemini.speak(res.thaiSpeech); setState('IDLE');
+    };
+    sr.onerror = () => setState('IDLE');
+    sr.start();
+  };
+
+  if (!isOpen) return <button onClick={() => setIsOpen(true)} className="fixed bottom-24 right-6 w-16 h-16 rounded-full bg-[#008033] shadow-xl text-white flex items-center justify-center animate-bounce z-[100]"><Mic size={32} /></button>;
+
+  return (
+    <div className="fixed bottom-0 left-0 right-0 z-[100] p-4 pointer-events-none">
+      <div className="max-w-md mx-auto w-full bg-white rounded-t-3xl shadow-2xl p-6 flex flex-col items-center gap-4 pointer-events-auto border-t border-gray-100">
+        <div className="w-full flex justify-between items-center mb-1">
+          <span className="text-[10px] font-bold text-gray-400 uppercase">Voice Shopping</span>
+          <button onClick={() => setIsOpen(false)}><X size={20} className="text-gray-400" /></button>
+        </div>
+        <div onClick={state === 'IDLE' ? listen : undefined} className={`w-20 h-20 rounded-full flex items-center justify-center transition-all shadow-lg cursor-pointer ${state === 'LISTENING' ? 'bg-[#EE1C25] animate-pulse scale-110' : state === 'THINKING' ? 'bg-[#F37021]' : state === 'SPEAKING' ? 'bg-[#008033] scale-105' : 'bg-[#008033]'}`}>
+          {state === 'IDLE' && <Mic size={32} className="text-white" />}
+          {state === 'LISTENING' && <MicOff size={32} className="text-white" />}
+          {state === 'THINKING' && <Loader2 size={32} className="text-white animate-spin" />}
+          {state === 'SPEAKING' && <Volume2 size={32} className="text-white" />}
+        </div>
+        <div className="text-center min-h-[5rem]">
+          <p className="text-[10px] font-bold text-gray-400 uppercase mb-1">{state === 'IDLE' ? 'แตะวงกลมเพื่อพูด' : state}</p>
+          <h2 className="text-sm font-semibold text-gray-800 leading-relaxed">{transcript || aiResponse || "ต้องการอะไรมั้ยคะ?"}</h2>
+          {flow === 'ADDRESS_INPUT' && <p className="text-orange-500 text-xs font-bold mt-2 animate-pulse">กำลังรอรับที่อยู่จัดส่ง...</p>}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const App: React.FC = () => {
+  const [results, setResults] = useState(MOCK_PRODUCTS);
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [addr, setAddr] = useState('');
+  const [active, setActive] = useState('all');
+
+  const add = (p: Product) => {
+    setCart(prev => {
+      const e = prev.find(i => i.id === p.id);
+      return e ? prev.map(i => i.id === p.id ? { ...i, quantity: i.quantity + 1 } : i) : [...prev, { ...p, quantity: 1 }];
+    });
+  };
+
+  const filter = (id: string) => {
+    setActive(id);
+    setResults(id === 'all' ? MOCK_PRODUCTS : MOCK_PRODUCTS.filter(p => p.category === id || p.store === id));
+  };
+
+  const cartCount = cart.reduce((s, i) => s + i.quantity, 0);
+
+  return (
+    <div className="min-h-screen pb-40 bg-gray-50">
+      <header className="bg-white shadow-sm sticky top-0 z-[60]">
+        <div className="bg-[#008033] h-1 w-full" />
+        <div className="p-3 flex justify-between items-center">
+          <div className="flex gap-2">
+            <Menu className="text-gray-600" />
+            <h1 className="text-xl font-black italic tracking-tighter"><span className="text-[#008033]">Blind</span><span className="text-[#EE1C25]">Buy</span></h1>
+          </div>
+          <div className="flex gap-3">
+            <Bell className="text-gray-400" />
+            <button className="flex items-center gap-2 bg-gray-100 rounded-full px-3 py-1 text-[10px] font-bold"><User size={14} /> ALL Member</button>
+          </div>
+        </div>
+        <div className="px-4 pb-3"><div className="bg-gray-100 rounded-full py-2 px-4 flex gap-2 text-gray-400 text-xs"><Search size={14} /> ค้นหาของ แม็คโคร, เซเว่น, โฮมโปร...</div></div>
+      </header>
+
+      <main className="p-4 max-w-lg mx-auto">
+        {addr ? (
+          <div className="bg-green-100 border-2 border-[#008033] rounded-2xl p-6 text-center mb-6">
+            <CheckCircle className="text-[#008033] mx-auto mb-2" size={40} />
+            <h2 className="text-lg font-bold text-[#008033]">สั่งซื้อเรียบร้อย!</h2>
+            <p className="text-xs text-gray-600 mt-1">ส่งไปที่: {addr}</p>
+            <button onClick={() => setAddr('')} className="mt-3 bg-[#008033] text-white px-6 py-1.5 rounded-full text-xs font-bold">กลับสู่หน้าหลัก</button>
+          </div>
+        ) : (
+          <div className="bg-gradient-to-r from-[#008033] to-[#00A643] rounded-2xl p-4 text-white mb-6 shadow-md relative overflow-hidden">
+            <div className="relative z-10">
+              <span className="text-[10px] font-bold uppercase tracking-widest opacity-80 flex gap-2"><CreditCard size={14}/> ALL Member</span>
+              <p className="text-lg font-bold my-1">สะสมแต้มทุกห้างร้าน!</p>
+              <div className="flex justify-between items-end mt-2">
+                <div><p className="text-[10px] opacity-70">คะแนนของคุณ</p><p className="text-xl font-black">1,250 <span className="text-xs font-normal">แต้ม</span></p></div>
+                <button className="bg-white text-[#008033] px-3 py-1 rounded-full text-[10px] font-bold">เติมเงิน <ChevronRight size={10} className="inline"/></button>
+              </div>
+            </div>
+            <div className="absolute -right-4 -bottom-4 w-24 h-24 bg-white/10 rounded-full" />
+          </div>
+        )}
+
+        <div className="flex gap-2 overflow-x-auto pb-4 no-scrollbar">
+          {CATEGORIES.map(c => (
+            <button key={c.id} onClick={() => filter(c.id)} className={`flex-shrink-0 px-4 py-2 rounded-xl border flex flex-col items-center gap-1 transition-all min-w-[70px] ${active === c.id ? 'bg-white border-[#008033] ring-1 ring-[#008033] text-[#008033]' : 'bg-white border-gray-100 text-gray-500'}`}>
+              <span className="text-xl">{c.icon}</span><span className="text-[10px] font-bold">{c.name}</span>
+            </button>
+          ))}
+        </div>
+
+        <h2 className="text-sm font-bold text-gray-800 flex gap-2 items-center mt-2 mb-3"><span className="w-1 h-4 bg-[#008033] rounded-full"/> สินค้าที่คุณกำลังมองหา</h2>
+        <ProductList products={results} onAddToCart={add} />
+      </main>
+
+      <VoiceAssistant onSearch={setResults} onAddToCart={add} onOrder={setAddr} cart={cart} />
+
+      <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-100 p-3 flex justify-around items-center z-50">
+        <div className="flex flex-col items-center text-[#008033] gap-1"><Home size={22}/><span className="text-[9px] font-bold">หน้าหลัก</span></div>
+        <div className="flex flex-col items-center text-gray-400 gap-1"><History size={22}/><span className="text-[9px] font-bold">คูปอง</span></div>
+        <div className="w-14" />
+        <div className="flex flex-col items-center text-gray-400 gap-1"><History size={22}/><span className="text-[9px] font-bold">ประวัติ</span></div>
+        <div className="flex flex-col items-center text-gray-400 gap-1 relative">
+          <ShoppingBag size={22}/>
+          {cartCount > 0 && <span className="absolute -top-1 -right-1 bg-[#EE1C25] text-white text-[8px] font-black w-4 h-4 rounded-full flex items-center justify-center border-2 border-white">{cartCount}</span>}
+          <span className="text-[9px] font-bold">ตะกร้า</span>
+        </div>
+      </nav>
+    </div>
+  );
+};
+export interface Product {
+  id: string;
+  name: string;
+  price: number;
+  originalPrice?: number;
+  discount?: string;
+  rating: number;
+  reviews: number;
+  store: '7-Eleven' | 'Lotus' | 'Big C' | 'Watsons' | 'HomePro' | 'Central' | 'Shopee' | 'Lazada' | 'Makro';
+  category: 'Food' | 'Drink' | 'Household' | 'Electronics' | 'Health' | 'Beauty' | 'Tools' | 'Home';
+  imageUrl: string;
+  description: string;
+  shippingFree?: boolean;
+}
+
+export interface CartItem extends Product {
+  quantity: number;
+}
+
+export type ConversationState = 
+  | 'IDLE' 
+  | 'LISTENING' 
+  | 'THINKING' 
+  | 'SPEAKING' 
+  | 'PRODUCT_SELECTION' 
+  | 'DECIDING_ACTION' 
+  | 'ADDRESS_INPUT' 
+  | 'CONFIRMED';
+
+export interface UserProfile {
+  name: string;
+  address: string;
+  phone: string;
+}
+import { Product } from './types';
+
+export const MOCK_PRODUCTS: Product[] = [
+  // --- 7-Eleven ---
+  {
+    id: '7-1',
+    name: 'ข้าวผัดกะเพราไก่ ไข่ดาว (7-Eleven)',
+    price: 45,
+    originalPrice: 50,
+    discount: '10%',
+    rating: 4.8,
+    reviews: 12500,
+    store: '7-Eleven',
+    category: 'Food',
+    imageUrl: 'https://images.unsplash.com/photo-1562967914-6cbb241c293c?auto=format&fit=crop&w=400&h=400',
+    description: 'ข้าวกะเพราไก่รสเด็ด พร้อมไข่ดาวสไตล์เซเว่น',
+    shippingFree: true
+  },
+  {
+    id: '7-2',
+    name: 'แซนวิชอบร้อน แฮมชีส (7-Eleven)',
+    price: 29,
+    originalPrice: 35,
+    discount: '17%',
+    rating: 4.9,
+    reviews: 45000,
+    store: '7-Eleven',
+    category: 'Food',
+    imageUrl: 'https://images.unsplash.com/photo-1528735602780-2552fd46c7af?auto=format&fit=crop&w=400&h=400',
+    description: 'แซนวิชแฮมชีสยอดนิยม อบร้อนกรอบนอกนุ่มใน',
+    shippingFree: false
+  },
+
+  // --- Makro (Bulk / Wholesale) ---
+  {
+    id: 'mk-1',
+    name: 'ข้าวหอมมะลิ 100% ตราฉัตร 5 กก. (Makro)',
+    price: 185,
+    originalPrice: 210,
+    discount: '12%',
+    rating: 4.9,
+    reviews: 5400,
+    store: 'Makro',
+    category: 'Food',
+    imageUrl: 'https://images.unsplash.com/photo-1586201375761-83865001e31c?auto=format&fit=crop&w=400&h=400',
+    description: 'ข้าวหอมมะลิคุณภาพดี ราคาขายส่ง',
+    shippingFree: true
+  },
+  {
+    id: 'mk-2',
+    name: 'น้ำมันพืชกุ๊ก 1 ลิตร แพ็ค 12 ขวด (Makro)',
+    price: 520,
+    originalPrice: 600,
+    discount: '13%',
+    rating: 4.7,
+    reviews: 1200,
+    store: 'Makro',
+    category: 'Food',
+    imageUrl: 'https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=400&h=400',
+    description: 'น้ำมันถั่วเหลืองผ่านกรรมวิธี บรรจุแพ็คประหยัด',
+    shippingFree: false
+  },
+
+  // --- HomePro (Home Improvement) ---
+  {
+    id: 'hp-1',
+    name: 'หลอดไฟ LED E27 9W Daylight (HomePro)',
+    price: 79,
+    originalPrice: 129,
+    discount: '38%',
+    rating: 4.6,
+    reviews: 560,
+    store: 'HomePro',
+    category: 'Household',
+    imageUrl: 'https://images.unsplash.com/photo-1550985616-10810253b84d?auto=format&fit=crop&w=400&h=400',
+    description: 'หลอดไฟประหยัดพลังงาน แสงสว่างถนอมสายตา',
+    shippingFree: false
+  },
+  {
+    id: 'hp-2',
+    name: 'พัดลมตั้งโต๊ะ 16 นิ้ว Sharp (HomePro)',
+    price: 790,
+    originalPrice: 990,
+    discount: '20%',
+    rating: 4.8,
+    reviews: 2300,
+    store: 'HomePro',
+    category: 'Home',
+    imageUrl: 'https://images.unsplash.com/photo-1622737133809-d95047b90223?auto=format&fit=crop&w=400&h=400',
+    description: 'พัดลมดีไซน์สวย ลมแรง ทนทาน',
+    shippingFree: true
+  },
+
+  // --- Big C (Groceries) ---
+  {
+    id: 'bc-1',
+    name: 'กระดาษทิชชู่ Cellox Purify แพ็ค 24 ม้วน',
+    price: 245,
+    originalPrice: 299,
+    discount: '18%',
+    rating: 4.7,
+    reviews: 12000,
+    store: 'Big C',
+    category: 'Household',
+    imageUrl: 'https://images.unsplash.com/photo-1584622781564-1d9876a13d00?auto=format&fit=crop&w=400&h=400',
+    description: 'กระดาษทิชชู่คุณภาพเยี่ยม นุ่มสะอาด',
+    shippingFree: true
+  },
+  {
+    id: 'bc-2',
+    name: 'นมสดโฟร์โมสต์ รสจืด 225 มล. แพ็ค 12',
+    price: 135,
+    originalPrice: 155,
+    discount: '13%',
+    rating: 4.9,
+    reviews: 8700,
+    store: 'Big C',
+    category: 'Drink',
+    imageUrl: 'https://images.unsplash.com/photo-1563636619-e9107daaf1f9?auto=format&fit=crop&w=400&h=400',
+    description: 'นมโคแท้ 100% สดใหม่ทุกวัน',
+    shippingFree: true
+  },
+
+  // --- Lotus (Fresh & Daily) ---
+  {
+    id: 'lt-1',
+    name: 'แอปเปิ้ลฟูจิ แพ็ค 5 ลูก (Lotus)',
+    price: 89,
+    originalPrice: 110,
+    discount: '19%',
+    rating: 4.5,
+    reviews: 3400,
+    store: 'Lotus',
+    category: 'Food',
+    imageUrl: 'https://images.unsplash.com/photo-1560806887-1e4cd0b6cbd6?auto=format&fit=crop&w=400&h=400',
+    description: 'ผลไม้สด สะอาด คัดเกรดพิเศษ',
+    shippingFree: false
+  },
+  {
+    id: 'lt-2',
+    name: 'ไข่ไก่เบอร์ 2 แพ็ค 30 ฟอง (Lotus)',
+    price: 125,
+    originalPrice: 145,
+    discount: '14%',
+    rating: 4.8,
+    reviews: 15000,
+    store: 'Lotus',
+    category: 'Food',
+    imageUrl: 'https://images.unsplash.com/photo-1506976785307-8732e854ad03?auto=format&fit=crop&w=400&h=400',
+    description: 'ไข่ไก่สดจากฟาร์ม คุณภาพมาตรฐาน',
+    shippingFree: true
+  },
+
+  // --- Watsons (Beauty & Health) ---
+  {
+    id: 'w-1',
+    name: 'Watsons เจลล้างมือ แอนตี้แบคทีเรีย',
+    price: 59,
+    originalPrice: 89,
+    discount: '33%',
+    rating: 4.8,
+    reviews: 1500,
+    store: 'Watsons',
+    category: 'Health',
+    imageUrl: 'https://images.unsplash.com/photo-1584622650111-993a426fbf0a?auto=format&fit=crop&w=400&h=400',
+    description: 'เจลล้างมือทำความสะอาด ลดการสะสมของแบคทีเรีย',
+    shippingFree: false
+  },
+  {
+    id: 'w-2',
+    name: 'Biore UV Aqua Rich Watery Essence',
+    price: 399,
+    originalPrice: 450,
+    discount: '11%',
+    rating: 4.9,
+    reviews: 24000,
+    store: 'Watsons',
+    category: 'Beauty',
+    imageUrl: 'https://images.unsplash.com/photo-1616683693504-3aa76e3e9709?auto=format&fit=crop&w=400&h=400',
+    description: 'กันแดดสูตรน้ำ ยอดขายอันดับ 1',
+    shippingFree: true
+  },
+  {
+    id: 'w-3',
+    name: 'Blackmores Vitamin C 1000mg 31 เม็ด',
+    price: 285,
+    originalPrice: 350,
+    discount: '18%',
+    rating: 4.9,
+    reviews: 12000,
+    store: 'Watsons',
+    category: 'Health',
+    imageUrl: 'https://images.unsplash.com/photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=400&h=400',
+    description: 'เสริมสร้างภูมิคุ้มกัน ดูแลสุขภาพ',
+    shippingFree: true
+  }
+];
+
+export const CATEGORIES = [
+  { id: 'all', name: 'ทั้งหมด', icon: '🛍️' },
+  { id: '7-Eleven', name: 'เซเว่น', icon: '🏪' },
+  { id: 'Makro', name: 'แม็คโคร', icon: '📦' },
+  { id: 'HomePro', name: 'โฮมโปร', icon: '🛠️' },
+  { id: 'Big C', name: 'บิ๊กซี', icon: '🛒' },
+  { id: 'Lotus', name: 'โลตัส', icon: '🍃' },
+  { id: 'Watsons', name: 'วัตสัน', icon: '🧴' },
+  { id: 'Food', name: 'อาหาร', icon: '🍱' },
+  { id: 'Drink', name: 'เครื่องดื่ม', icon: '🥤' },
+];
+
+import { GoogleGenAI, Modality, Type } from "@google/genai";
+
+const API_KEY = process.env.API_KEY || "";
+
+export class GeminiService {
+  private ai: GoogleGenAI;
+  private audioContext: AudioContext | null = null;
+
+  constructor() {
+    this.ai = new GoogleGenAI({ apiKey: API_KEY });
+  }
+
+  private initAudio() {
+    if (!this.audioContext) {
+      this.audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 });
+    }
+    return this.audioContext;
+  }
+
+  async processVoiceCommand(command: string, context: any) {
+    // We use a JSON schema to strictly define the response for the app logic
+    const response = await this.ai.models.generateContent({
+      model: "gemini-3-flash-preview",
+      contents: `User said: "${command}". 
+      Conversation Flow State: ${context.flowState}.
+      Available Products: ${JSON.stringify(context.availableProducts)}.
+      Current Cart: ${JSON.stringify(context.cart)}.
+      
+      Instructions:
+      1. Determine intent: SEARCH, ADD_TO_CART, START_CHECKOUT, PROVIDE_ADDRESS, CANCEL.
+      2. If flowState is ADDRESS_INPUT, assume the user is providing their address.
+      3. Generate a natural Thai speech response.
+      4. For SEARCH: If products found, describe the first one in detail including price, discount, and if shipping is free. 
+      5. Calculate total prices if asked or relevant.
+      6. Always ask for the next step: "จะใส่ตะกร้าหรือสั่งซื้อเลยคะ?" or "ขอที่อยู่จัดส่งด้วยค่ะ"`,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            intent: { type: Type.STRING },
+            thaiSpeech: { type: Type.STRING },
+            targetProductId: { type: Type.STRING, description: "The ID of the product the user is referring to" },
+            nextFlowState: { type: Type.STRING },
+            addressProvided: { type: Type.STRING, description: "The extracted address if provided" }
+          }
+        },
+        systemInstruction: "You are BlindBuy AI, a voice shopping assistant for the visually impaired. Be concise, clear, and very helpful with prices and delivery details in Thai.",
+      },
+    });
+
+    try {
+      return JSON.parse(response.text);
+    } catch (e) {
+      console.error("JSON Parse Error", e);
+      return { thaiSpeech: "ขออภัยค่ะ ฉันไม่เข้าใจ ช่วยพูดใหม่อีกครั้งได้ไหมคะ?", intent: "UNKNOWN" };
+    }
+  }
+
+  async speak(text: string) {
+    try {
+      const response = await this.ai.models.generateContent({
+        model: "gemini-2.5-flash-preview-tts",
+        contents: [{ parts: [{ text: text }] }],
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: 'Kore' },
+            },
+          },
+        },
+      });
+
+      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (base64Audio) {
+        await this.playRawPcm(base64Audio);
+      }
+    } catch (error) {
+      console.error("TTS Error, falling back to Web Speech API:", error);
+      this.fallbackSpeak(text);
+    }
+  }
+
+  private fallbackSpeak(text: string) {
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'th-TH';
+    utterance.rate = 0.9;
+    window.speechSynthesis.speak(utterance);
+  }
+
+  private async playRawPcm(base64Data: string) {
+    const ctx = this.initAudio();
+    const data = this.decodeBase64(base64Data);
+    const audioBuffer = await this.decodeAudioData(data, ctx, 24000, 1);
+    const source = ctx.createBufferSource();
+    source.buffer = audioBuffer;
+    source.connect(ctx.destination);
+    source.start();
+  }
+
+  private decodeBase64(base64: string) {
+    const binaryString = atob(base64);
+    const len = binaryString.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binaryString.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  private async decodeAudioData(data: Uint8Array, ctx: AudioContext, sampleRate: number, numChannels: number): Promise<AudioBuffer> {
+    const dataInt16 = new Int16Array(data.buffer);
+    const frameCount = dataInt16.length / numChannels;
+    const buffer = ctx.createBuffer(numChannels, frameCount, sampleRate);
+
+    for (let channel = 0; channel < numChannels; channel++) {
+      const channelData = buffer.getChannelData(channel);
+      for (let i = 0; i < frameCount; i++) {
+        channelData[i] = dataInt16[i * numChannels + channel] / 32768.0;
+      }
+    }
+    return buffer;
+  }
+}
+
+export const geminiService = new GeminiService();
+import React, { useState, useEffect, useRef } from 'react';
+import { Mic, MicOff, Volume2, Loader2, X, MapPin } from 'lucide-react';
+import { geminiService } from '../services/geminiService';
+import { Product, ConversationState, CartItem } from '../types';
+import { MOCK_PRODUCTS } from '../constants';
+
+interface VoiceAssistantProps {
+  onSearch: (products: Product[]) => void;
+  onAddToCart: (product: Product) => void;
+  onOrderComplete: (address: string) => void;
+  cart: CartItem[];
+}
+
+export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({ onSearch, onAddToCart, onOrderComplete, cart }) => {
+  const [state, setState] = useState<ConversationState>('IDLE');
+  const [transcript, setTranscript] = useState('');
+  const [aiResponse, setAiResponse] = useState('');
+  const [isPanelOpen, setIsPanelOpen] = useState(true);
+  const [flowState, setFlowState] = useState<string>('START');
+  const recognitionRef = useRef<any>(null);
+
+  const startListening = () => {
+    if (!('webkitSpeechRecognition' in window)) {
+      alert("Browser does not support Speech Recognition.");
+      return;
+    }
+
+    const SpeechRecognition = (window as any).webkitSpeechRecognition;
+    recognitionRef.current = new SpeechRecognition();
+    recognitionRef.current.lang = 'th-TH';
+    recognitionRef.current.continuous = false;
+    recognitionRef.current.interimResults = false;
+
+    recognitionRef.current.onstart = () => {
+      setState('LISTENING');
+      setTranscript('');
+    };
+
+    recognitionRef.current.onresult = async (event: any) => {
+      const text = event.results[0][0].transcript;
+      setTranscript(text);
+      handleAIInteraction(text);
+    };
+
+    recognitionRef.current.onerror = (e: any) => {
+      console.error(e);
+      setState('IDLE');
+    };
+
+    recognitionRef.current.onend = () => {
+      if (state === 'LISTENING') setState('IDLE');
+    };
+
+    recognitionRef.current.start();
+  };
+
+  const handleAIInteraction = async (text: string) => {
+    setState('THINKING');
+    
+    // Determine relevant products for context
+    const lowerText = text.toLowerCase();
+    let relevantProducts = MOCK_PRODUCTS.filter(p => 
+      p.name.includes(text) || p.description.includes(text) || lowerText.includes(p.category.toLowerCase()) || lowerText.includes(p.store.toLowerCase())
+    );
+
+    const result = await geminiService.processVoiceCommand(text, {
+      availableProducts: relevantProducts.slice(0, 4),
+      cart,
+      flowState
+    });
+
+    setAiResponse(result.thaiSpeech);
+    
+    // Side effects based on AI decision
+    if (result.intent === 'SEARCH') {
+      onSearch(relevantProducts);
+      setFlowState('DECIDING_ACTION');
+    } else if (result.intent === 'ADD_TO_CART' && result.targetProductId) {
+      const product = MOCK_PRODUCTS.find(p => p.id === result.targetProductId);
+      if (product) onAddToCart(product);
+      setFlowState('START');
+    } else if (result.intent === 'START_CHECKOUT') {
+      setFlowState('ADDRESS_INPUT');
+    } else if (result.intent === 'PROVIDE_ADDRESS' && result.addressProvided) {
+      onOrderComplete(result.addressProvided);
+      setFlowState('CONFIRMED');
+    }
+
+    setState('SPEAKING');
+    await geminiService.speak(result.thaiSpeech);
+    setState('IDLE');
+  };
+
+  useEffect(() => {
+    const welcome = async () => {
+      const msg = "สวัสดีค่ะ ยินดีต้อนรับสู่ BlindBuy ต้องการหาสินค้าอะไรมั้ยคะ? บอกชื่อสินค้าที่ต้องการได้เลยค่ะ";
+      setAiResponse(msg);
+      await geminiService.speak(msg);
+    };
+    welcome();
+  }, []);
+
+  if (!isPanelOpen) {
+    return (
+        <button 
+            onClick={() => setIsPanelOpen(true)}
+            className="fixed bottom-24 right-6 w-16 h-16 rounded-full bg-[#008033] shadow-xl flex items-center justify-center text-white z-[100] animate-bounce"
+        >
+            <Mic size={32} />
+        </button>
+    );
+  }
+
+  return (
+    <div className="fixed bottom-0 left-0 right-0 z-[100] pointer-events-none">
+      <div className="max-w-md mx-auto w-full p-4 pointer-events-auto">
+        <div className="bg-white rounded-t-3xl shadow-[0_-8px_30px_rgb(0,0,0,0.12)] border-t border-gray-100 p-6 flex flex-col items-center gap-4 transition-all duration-300 transform">
+          
+          <div className="w-full flex justify-between items-center mb-2">
+            <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">BlindBuy Voice Assistant</span>
+            <button onClick={() => setIsPanelOpen(false)} className="text-gray-400 hover:text-gray-600">
+                <X size={20} />
+            </button>
+          </div>
+
+          <div 
+            className={`w-24 h-24 rounded-full flex items-center justify-center transition-all duration-500 shadow-lg cursor-pointer ${
+                state === 'LISTENING' ? 'bg-[#EE1C25] scale-110 animate-pulse' :
+                state === 'THINKING' ? 'bg-[#F37021]' :
+                state === 'SPEAKING' ? 'bg-[#008033] scale-105' :
+                'bg-[#008033]'
+            }`}
+            onClick={state === 'IDLE' ? startListening : undefined}
+          >
+            {state === 'IDLE' && <Mic size={40} className="text-white" />}
+            {state === 'LISTENING' && <MicOff size={40} className="text-white" />}
+            {state === 'THINKING' && <Loader2 size={40} className="text-white animate-spin" />}
+            {state === 'SPEAKING' && <Volume2 size={40} className="text-white" />}
+          </div>
+
+          <div className="text-center w-full min-h-[5rem]">
+             <p className={`text-xs font-bold mb-1 ${
+                 state === 'LISTENING' ? 'text-[#EE1C25]' :
+                 state === 'THINKING' ? 'text-[#F37021]' :
+                 state === 'SPEAKING' ? 'text-[#008033]' : 'text-gray-400'
+             }`}>
+                {state === 'LISTENING' ? 'กำลังฟัง...' : 
+                 state === 'THINKING' ? 'กำลังคิด...' :
+                 state === 'SPEAKING' ? 'ผู้ช่วยกำลังตอบ...' : 'แตะเพื่อเริ่มพูด'}
+             </p>
+             <h2 className="text-base font-semibold text-gray-800 leading-relaxed">
+                {transcript || (aiResponse || "สวัสดีค่ะ ต้องการอะไรมั้ยคะ?")}
+             </h2>
+             {flowState === 'ADDRESS_INPUT' && (
+               <div className="mt-2 flex items-center justify-center gap-2 text-[#F37021] text-sm font-bold">
+                 <MapPin size={16} /> กำลังรอที่อยู่จัดส่งของคุณ...
+               </div>
+             )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+import React from 'react';
+import { Product } from '../types';
+import { Star, ShoppingCart, Zap } from 'lucide-react';
+
+interface ProductListProps {
+  products: Product[];
+  onAddToCart: (p: Product) => void;
+}
+
+export const ProductList: React.FC<ProductListProps> = ({ products, onAddToCart }) => {
+  if (products.length === 0) return null;
+
+  return (
+    <div className="grid grid-cols-2 gap-3 mt-4 pb-32">
+      {products.map((product) => (
+        <div 
+          key={product.id} 
+          className="bg-white rounded-xl overflow-hidden shadow-sm border border-gray-100 flex flex-col hover:shadow-md transition-shadow active:scale-[0.98]"
+        >
+          {/* Product Image */}
+          <div className="relative aspect-square w-full bg-gray-50">
+            <img 
+              src={product.imageUrl} 
+              alt={product.name} 
+              className="w-full h-full object-cover" 
+            />
+            {product.discount && (
+              <div className="absolute top-2 left-0 bg-[#EE1C25] text-white text-[10px] font-bold px-2 py-0.5 rounded-r-md flex items-center gap-0.5">
+                <Zap size={10} fill="white" />
+                ลด {product.discount}
+              </div>
+            )}
+            <div className="absolute top-2 right-2 bg-white/90 backdrop-blur-sm rounded-full px-1.5 py-0.5 flex items-center gap-0.5 shadow-sm border border-gray-100">
+               <Star size={10} className="text-[#F37021]" fill="#F37021" />
+               <span className="text-[10px] font-bold text-gray-700">{product.rating}</span>
+            </div>
+          </div>
+
+          {/* Product Info */}
+          <div className="p-2 flex flex-col flex-1">
+            <div className="flex items-center gap-1 mb-1">
+              <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded uppercase border ${
+                product.store === '7-Eleven' ? 'bg-[#008033]/10 border-[#008033] text-[#008033]' : 'bg-gray-100 border-gray-300 text-gray-500'
+              }`}>
+                {product.store}
+              </span>
+            </div>
+            
+            <h3 className="text-xs font-semibold text-gray-800 line-clamp-2 min-h-[2rem]">
+              {product.name}
+            </h3>
+
+            <div className="mt-auto pt-2">
+              <div className="flex items-center gap-1">
+                <span className="text-lg font-bold text-[#EE1C25]">฿{product.price}</span>
+                {product.originalPrice && (
+                  <span className="text-[10px] text-gray-400 line-through">฿{product.originalPrice}</span>
+                )}
+              </div>
+              
+              <button 
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAddToCart(product);
+                }}
+                className="w-full mt-2 bg-[#008033] hover:bg-[#006628] active:bg-[#004d1e] text-white py-1.5 rounded-lg flex items-center justify-center gap-1 text-xs font-bold transition-colors"
+              >
+                <ShoppingCart size={14} />
+                ใส่ตะกร้า
+              </button>
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+};
+
+import React, { useState } from 'react';
+import { ShoppingBag, User, History, Home, Search, Package, Bell, Menu, CreditCard, ChevronRight, CheckCircle } from 'lucide-react';
+import { Product, CartItem } from './types';
+import { VoiceAssistant } from './components/VoiceAssistant';
+import { ProductList } from './components/ProductList';
+import { CATEGORIES, MOCK_PRODUCTS } from './constants';
+
+const App: React.FC = () => {
+  const [searchResults, setSearchResults] = useState<Product[]>(MOCK_PRODUCTS);
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [activeCategory, setActiveCategory] = useState('all');
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [orderConfirmed, setOrderConfirmed] = useState<{address: string} | null>(null);
+
+  const handleSearch = (products: Product[]) => {
+    setSearchResults(products);
+    setOrderConfirmed(null);
+  };
+
+  const handleAddToCart = (product: Product) => {
+    setCart(prev => {
+      const existing = prev.find(item => item.id === product.id);
+      if (existing) {
+        return prev.map(item => item.id === product.id ? { ...item, quantity: item.quantity + 1 } : item);
+      }
+      return [...prev, { ...product, quantity: 1 }];
+    });
+  };
+
+  const handleOrderComplete = (address: string) => {
+    setOrderConfirmed({ address });
+    setCart([]); // Clear cart after order
+  };
+
+  const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
+
+  const filterByCategory = (catId: string) => {
+    setActiveCategory(catId);
+    if (catId === 'all') {
+      setSearchResults(MOCK_PRODUCTS);
+    } else {
+      const filtered = MOCK_PRODUCTS.filter(p => 
+        p.category === catId || p.store === catId
+      );
+      setSearchResults(filtered);
+    }
+  };
+
+  return (
+    <div className="min-h-screen pb-40 bg-gray-50">
+      {/* 7-Eleven Style Header */}
+      <header className="bg-white shadow-sm sticky top-0 z-[60]">
+        <div className="bg-[#008033] h-1 w-full"></div>
+        <div className="p-3 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <button className="p-1 text-gray-600">
+               <Menu size={24} />
+            </button>
+            <div className="flex flex-col">
+                <h1 className="text-xl font-black italic tracking-tighter flex items-center">
+                    <span className="text-[#008033]">Blind</span>
+                    <span className="text-[#EE1C25]">Buy</span>
+                </h1>
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            <button className="relative p-1.5 text-gray-600">
+                <Bell size={22} />
+                <span className="absolute top-1 right-1 bg-[#EE1C25] w-2 h-2 rounded-full border border-white"></span>
+            </button>
+            <button 
+                onClick={() => setIsLoggedIn(!isLoggedIn)}
+                className="flex items-center gap-2 bg-gray-100 rounded-full px-3 py-1.5"
+            >
+                <div className="w-6 h-6 bg-gray-300 rounded-full flex items-center justify-center">
+                    <User size={14} className="text-gray-600" />
+                </div>
+                <span className="text-[10px] font-bold text-gray-700">{isLoggedIn ? 'ALL Member' : 'เข้าสู่ระบบ'}</span>
+            </button>
+          </div>
+        </div>
+        
+        {/* Search Bar Visual */}
+        <div className="px-4 pb-3">
+            <div className="bg-gray-100 rounded-full py-2 px-4 flex items-center gap-2 text-gray-400">
+                <Search size={16} />
+                <span className="text-xs">ค้นหาของ แม็คโคร, บิ๊กซี, โลตัส, วัตสัน...</span>
+            </div>
+        </div>
+      </header>
+
+      {/* Member Section / Banner */}
+      <div className="p-4">
+        {orderConfirmed ? (
+          <div className="bg-green-100 border-2 border-[#008033] rounded-2xl p-6 text-center animate-bounce">
+            <CheckCircle className="text-[#008033] mx-auto mb-2" size={48} />
+            <h2 className="text-xl font-bold text-[#008033]">สั่งซื้อเรียบร้อยแล้ว!</h2>
+            <p className="text-sm text-gray-600 mt-2">จัดส่งไปที่: {orderConfirmed.address}</p>
+            <button 
+              onClick={() => setOrderConfirmed(null)}
+              className="mt-4 bg-[#008033] text-white px-6 py-2 rounded-full font-bold text-sm"
+            >
+              กลับสู่หน้าหลัก
+            </button>
+          </div>
+        ) : (
+          <div className="bg-gradient-to-r from-[#008033] to-[#00A643] rounded-2xl p-4 text-white shadow-md relative overflow-hidden">
+              <div className="relative z-10">
+                  <div className="flex items-center gap-2 mb-1">
+                      <CreditCard size={18} />
+                      <span className="text-xs font-bold uppercase tracking-widest">ALL Member</span>
+                  </div>
+                  <p className="text-lg font-bold mb-3">สะสมแต้มทุกห้างร้าน!</p>
+                  <div className="flex items-center justify-between">
+                      <div>
+                          <p className="text-[10px] opacity-80 uppercase">คะแนนปัจจุบัน</p>
+                          <p className="text-2xl font-black">1,250 <span className="text-xs font-normal">แต้ม</span></p>
+                      </div>
+                      <button className="bg-white text-[#008033] px-4 py-1 rounded-full text-xs font-bold flex items-center gap-1">
+                          จ่ายเงิน/เติมเงิน <ChevronRight size={14} />
+                      </button>
+                  </div>
+              </div>
+              <div className="absolute -right-4 -bottom-4 w-24 h-24 bg-white/10 rounded-full"></div>
+              <div className="absolute right-10 -top-6 w-16 h-16 bg-white/10 rounded-full"></div>
+          </div>
+        )}
+      </div>
+
+      {/* Main Content */}
+      <main className="px-4">
+        {/* Horizontal Category List */}
+        <div className="flex gap-2 overflow-x-auto pb-4 no-scrollbar">
+          {CATEGORIES.map(cat => (
+            <button
+              key={cat.id}
+              onClick={() => filterByCategory(cat.id)}
+              className={`flex-shrink-0 px-4 py-2 rounded-xl border flex flex-col items-center gap-1 transition-all min-w-[80px] ${
+                activeCategory === cat.id 
+                ? 'bg-white border-[#008033] text-[#008033] shadow-sm ring-1 ring-[#008033]' 
+                : 'bg-white border-gray-100 text-gray-500 shadow-sm'
+              }`}
+            >
+              <span className="text-xl">{cat.icon}</span>
+              <span className="text-[10px] font-bold whitespace-nowrap">{cat.name}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Dynamic Header */}
+        <div className="flex items-center justify-between mt-4 mb-2">
+            <h2 className="text-sm font-bold text-gray-800 flex items-center gap-2">
+                <span className="w-1 h-4 bg-[#008033] rounded-full"></span>
+                {activeCategory !== 'all' ? `สินค้าในหมวด ${CATEGORIES.find(c => c.id === activeCategory)?.name}` : 'สินค้าแนะนำจากหลายร้าน'}
+            </h2>
+        </div>
+
+        {/* Product Grid */}
+        <ProductList 
+          products={searchResults} 
+          onAddToCart={handleAddToCart} 
+        />
+
+        {/* The Voice Brain (Primary Interface) */}
+        <VoiceAssistant 
+          onSearch={handleSearch} 
+          onAddToCart={handleAddToCart}
+          onOrderComplete={handleOrderComplete}
+          cart={cart}
+        />
+      </main>
+
+      {/* 7-Eleven Style Bottom Navigation */}
+      <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-100 px-2 py-3 flex justify-between items-center z-[50] shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
+        <NavItem icon={<Home size={22} />} label="หน้าหลัก" active />
+        <NavItem icon={<History size={22} />} label="คูปอง" />
+        
+        <div className="w-16"></div>
+        
+        <NavItem icon={<History size={22} />} label="ประวัติ" />
+        <button className="relative flex flex-col items-center gap-1 text-gray-400 hover:text-[#008033]">
+            <div className="relative">
+                <ShoppingBag size={22} />
+                {totalItems > 0 && (
+                <span className="absolute -top-1 -right-1 bg-[#EE1C25] text-white text-[8px] font-black w-4 h-4 rounded-full flex items-center justify-center border-2 border-white">
+                    {totalItems}
+                </span>
+                )}
+            </div>
+            <span className="text-[9px] font-bold uppercase">ตะกร้า</span>
+        </button>
+      </nav>
+    </div>
+  );
+};
+
+const NavItem: React.FC<{ icon: React.ReactNode; label: string; active?: boolean }> = ({ icon, label, active }) => (
+  <button className={`flex flex-col items-center gap-1 px-3 ${active ? 'text-[#008033]' : 'text-gray-400 hover:text-gray-600'}`}>
+    {icon}
+    <span className="text-[9px] font-bold uppercase tracking-wider">{label}</span>
+  </button>
+);
+
+export default App;
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BlindBuy - AI Voice Shopping</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Kanit', sans-serif;
+            background-color: #f3f4f6;
+            color: #1f2937;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .seven-green { color: #008033; }
+        .seven-bg-green { background-color: #008033; }
+        .seven-orange { color: #F37021; }
+        .seven-bg-orange { background-color: #F37021; }
+        .seven-red { color: #EE1C25; }
+        .seven-bg-red { background-color: #EE1C25; }
+        
+        ::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+    </style>
+<script type="importmap">
+{
+  "imports": {
+    "react": "https://esm.sh/react@^19.0.0",
+    "react-dom": "https://esm.sh/react-dom@^19.0.0",
+    "react-dom/client": "https://esm.sh/react-dom@^19.0.0/client",
+    "@google/genai": "https://esm.sh/@google/genai@^1.40.0",
+    "lucide-react": "https://esm.sh/lucide-react@^0.460.0",
+    "react-dom/": "https://esm.sh/react-dom@^19.2.4/",
+    "react/": "https://esm.sh/react@^19.2.4/"
+  }
+}
+</script>
+</head>
+<body>
+    <div id="root"></div>
+    <script type="module" src="index.tsx"></script>
+</body>
+</html>
+ReactDOM.createRoot(document.getElementById('root')!).render(<App />);
